@@ -1,0 +1,31 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+.env.local
+
+# Executables
+*.exe
+ngrok.exe
+
+# OS files
+.DS_Store
+
+# Databases
+*.sqlite3
+
+# Certificates
+cert/
+cert2/
+*.tar
+*.pem
+*.key
