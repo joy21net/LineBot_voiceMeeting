@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Environment and Secrets
+.env
+cert2/
+
+# Media and Temp Files
+static/*.m4a
+static/*.png
+static/temp_*
+*.exe.old
+
+# Database
+*.db
+db.sqlite3

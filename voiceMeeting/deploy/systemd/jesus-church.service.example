@@ -1,0 +1,13 @@
+[Unit]
+Description=Jesus Church online worship voice app
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/jesus-church
+ExecStart=/usr/bin/python3 server.py --host 127.0.0.1 --port 8090
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

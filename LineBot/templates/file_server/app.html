@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/file_server/app.css" />
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="topbar-left">
+        <div class="topbar-title">나의 파일 서버</div>
+        <div id="meBadge" class="badge subtle"></div>
+      </div>
+      <div class="topbar-right">
+        <button id="createCategoryBtn" class="btn primary">카테고리 생성</button>
+        <button id="logoutBtn" class="btn">로그아웃</button>
+      </div>
+    </div>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="sidebar-title">카테고리</div>
+        <div id="categoryList" class="list"></div>
+      </aside>
+
+      <main class="main">
+        <div class="dropzone" id="dropzone">
+          <div class="dz-title">파일을 여기로 드래그하면 업로드됩니다</div>
+          <div class="dz-sub">또는 아래 버튼으로 선택 업로드</div>
+          <div class="dz-actions">
+            <input id="fileInput" type="file" />
+            <button id="uploadBtn" class="btn primary">업로드</button>
+          </div>
+
+          <div class="progress-row">
+            <div class="progress-label">업로드</div>
+            <div class="progress">
+              <div id="uploadBar" class="bar" style="width: 0%"></div>
+            </div>
+            <div id="uploadPct" class="pct">0%</div>
+          </div>
+          <div class="progress-row">
+            <div class="progress-label">다운로드</div>
+            <div class="progress">
+              <div id="downloadBar" class="bar" style="width: 0%"></div>
+            </div>
+            <div id="downloadPct" class="pct">0%</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">파일 목록</div>
+          <div class="table-wrap">
+            <table class="table" id="fileTable">
+              <thead>
+                <tr>
+                  <th>파일 이름</th>
+                  <th>올린 사람</th>
+                  <th>올린 날짜</th>
+                  <th>파일 사이즈</th>
+                  <th id="thAdminExtra" class="hidden">다운 횟수</th>
+                  <th>다운</th>
+                  <th>삭제</th>
+                </tr>
+              </thead>
+              <tbody id="fileTbody"></tbody>
+            </table>
+          </div>
+          <div id="msg" class="msg" role="status" aria-live="polite"></div>
+        </div>
+      </main>
+    </div>
+
+    <script src="/static/file_server/app.js"></script>
+  </body>
+</html>

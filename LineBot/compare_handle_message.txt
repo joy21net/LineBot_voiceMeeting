@@ -1,0 +1,278 @@
+=== LINE-TRANSLATOR-main ===
+@handler.add(MessageEvent, message=TextMessageContent)
+def handle_message(event):
+    user_input = event.message.text
+    user_id = event.source.user_id
+    app.logger.info(f'Received message from {user_id}: {user_input}')
+    ai_triggers_kr = ['#인공지능']
+    ai_triggers_jp = ['#じんこうちのう', '#人工知能']
+    target_trigger_lang = None
+    clean_input = user_input
+    for trigger in ai_triggers_kr:
+        if user_input.startswith(trigger):
+            target_trigger_lang = 'KR'
+            clean_input = user_input[len(trigger):].strip()
+            break
+    if not target_trigger_lang:
+        for trigger in ai_triggers_jp:
+            if user_input.startswith(trigger):
+                target_trigger_lang = 'JP'
+                clean_input = user_input[len(trigger):].strip()
+                break
+    if target_trigger_lang:
+        if not clean_input:
+            clean_input = '인공지능에 대해 설명해줘' if target_trigger_lang == 'KR' else '人工知能について説明して'
+        try:
+            ai_reply = get_ai_response(clean_input, target_trigger_lang)
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=ai_reply)]))
+        except Exception as e:
+            app.logger.error(f'Error in AI mode: {e}')
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='인공지능 모드 처리 중 오류가 발생했습니다.')]))
+        return
+    if user_input in ['#학습', '#がくしゅう', '#学習']:
+        if not DIALOG_DATA:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='학습 데이터를 불러올 수 없습니다.')]))
+            return
+        sample_size = min(10, len(DIALOG_DATA))
+        candidates = random.sample(DIALOG_DATA, sample_size)
+        target = random.choice(candidates)
+        all_pronunciations = [d['pronunciation'] for d in DIALOG_DATA if d['pronunciation'] != target['pronunciation']]
+        distractors = random.sample(all_pronunciations, 2)
+        choices = [target['pronunciation']] + distractors
+        random.shuffle(choices)
+        correct_idx = choices.index(target['pronunciation']) + 1
+        user_quiz_state[user_id] = {'correct_answer': correct_idx}
+        reply_text = f"{target['sentence']}\n"
+        for i, choice in enumerate(choices, 1):
+            reply_text += f'{i}. ({choice})\n'
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply_text.strip())]))
+        return
+    if user_input == '#퀴즈':
+        if not VERB_DATA:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='퀴즈 데이터를 불러올 수 없습니다.')]))
+            return
+        target = random.choice(VERB_DATA)
+        all_answers = [v['answer'] for v in VERB_DATA if v['answer'] != target['answer']]
+        distractors = random.sample(all_answers, 2)
+        choices = [target['answer']] + distractors
+        random.shuffle(choices)
+        correct_idx = choices.index(target['answer']) + 1
+        user_quiz_state[user_id] = {'correct_answer': correct_idx}
+        reply_text = f"{target['word']}\n"
+        for i, choice in enumerate(choices, 1):
+            reply_text += f'{i}. {choice}\n'
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply_text.strip())]))
+        return
+    if user_id in user_quiz_state and user_input.isdigit():
+        correct_answer = user_quiz_state[user_id]['correct_answer']
+        if int(user_input) == correct_answer:
+            reply = 'せいかい(正解) 정답!!'
+        else:
+            reply = 'ごとう(誤答) 오답!!'
+        user_quiz_state.pop(user_id, None)
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply)]))
+        return
+    if re.fullmatch('[a-zA-Z\\s]+', user_input):
+        app.logger.info('Input is English only.')
+        return
+    if user_input == '#예약':
+        buttons_template = ButtonsTemplate(text='어떤 플랜으로 예약하시겠어요?', actions=[URIAction(label='베이직 예약하기', uri='https://liff.line.me/2009473953-5Fzd6NXy?plan=basic'), URIAction(label='프리미엄 예약하기', uri='https://liff.line.me/2009473953-5Fzd6NXy?plan=premium')])
+        template_message = TemplateMessage(alt_text='예약 안내', template=buttons_template)
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[template_message]))
+        return
+    try:
+        translated_text = translate_text(user_input, user_id)
+        reply_message_request = ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=translated_text)])
+        line_bot_api.reply_message(reply_message_request)
+    except Exception as e:
+        app.logger.exception(f'Error during translation occurred: {e}')
+        reply_message_request = ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='번역 중 오류가 발생 했어요.')])
+        line_bot_api.reply_message(reply_message_request)
+
+=== LineBotGitHub ===
+@handler.add(MessageEvent, message=TextMessageContent)
+def handle_message(event):
+    import unicodedata
+    import re
+    user_input = unicodedata.normalize('NFC', event.message.text).strip()
+    user_input = re.sub('[ \\t\\u3000]+', ' ', user_input)
+    user_input = user_input.replace('＃', '#')
+    user_id = event.source.user_id
+    app.logger.info(f"Received message from {user_id}: {user_input!r}  hex={user_input.encode('utf-8').hex()}")
+    setting_commands = {'#발음': ('pronunciation', '発音表示 / 발음 표시'), '#はつおん': ('pronunciation', '発音表示 / 발음 표시'), '#発音': ('pronunciation', '発音表示 / 발음 표시'), '#음성': ('voice', '音声機能 / 음성 기능'), '#おんせい': ('voice', '音声機能 / 음성 기능'), '#音声': ('voice', '音声機能 / 음성 기능'), '#통역': ('translation', '通訳機能 / 통역 기능'), '#つうやく': ('translation', '通訳機能 / 통역 기능'), '#通訳': ('translation', '通訳機能 / 통역 기능')}
+    for cmd, (key, label) in setting_commands.items():
+        if user_input.startswith(cmd):
+            arg = user_input[len(cmd):].strip().lower()
+            settings = get_user_settings(user_id)
+            if arg == 'on':
+                if settings[key]:
+                    reply_text = f'{label}: 이미 ON ✅ / すでにONです'
+                else:
+                    set_user_setting(user_id, key, True)
+                    reply_text = f'{label}: ON ✅'
+            elif arg == 'off':
+                if not settings[key]:
+                    reply_text = f'{label}: 이미 OFF ❌ / すでにOFFです'
+                else:
+                    set_user_setting(user_id, key, False)
+                    reply_text = f'{label}: OFF ❌'
+            else:
+                status = 'ON ✅' if settings[key] else 'OFF ❌'
+                reply_text = f'{label}: 현재 {status}\n사용법 / 使い方: {cmd} on / {cmd} off'
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply_text)]))
+            return
+    ai_triggers_kr = ['#인공지능']
+    ai_triggers_jp = ['#じんこうちのう', '#人工知能']
+    target_trigger_lang = None
+    clean_input = user_input
+    for trigger in ai_triggers_kr:
+        if user_input.startswith(trigger):
+            target_trigger_lang = 'KR'
+            clean_input = user_input[len(trigger):].strip()
+            break
+    if not target_trigger_lang:
+        for trigger in ai_triggers_jp:
+            if user_input.startswith(trigger):
+                target_trigger_lang = 'JP'
+                clean_input = user_input[len(trigger):].strip()
+                break
+    if target_trigger_lang:
+        if not clean_input:
+            clean_input = '인공지능에 대해 설명해줘' if target_trigger_lang == 'KR' else '人工知能について説明して'
+        try:
+            ai_reply = get_ai_response(clean_input, target_trigger_lang)
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=ai_reply)]))
+        except Exception as e:
+            app.logger.error(f'Error in AI mode: {e}')
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='인공지능 모드 처리 중 오류가 발생했습니다.')]))
+        return
+    if user_input in ['#학습', '#がくしゅう', '#学習']:
+        if not DIALOG_DATA:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='학습 데이터를 불러올 수 없습니다.')]))
+            return
+        sample_size = min(10, len(DIALOG_DATA))
+        candidates = random.sample(DIALOG_DATA, sample_size)
+        target = random.choice(candidates)
+        all_pronunciations = [d['pronunciation'] for d in DIALOG_DATA if d['pronunciation'] != target['pronunciation']]
+        distractors = random.sample(all_pronunciations, 2)
+        choices = [target['pronunciation']] + distractors
+        random.shuffle(choices)
+        correct_idx = choices.index(target['pronunciation']) + 1
+        user_quiz_state[user_id] = {'correct_answer': correct_idx}
+        reply_text = f"{target['sentence']}\n"
+        for i, choice in enumerate(choices, 1):
+            reply_text += f'{i}. ({choice})\n'
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply_text.strip())]))
+        return
+    if user_input == '#퀴즈':
+        if not VERB_DATA:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='퀴즈 데이터를 불러올 수 없습니다.')]))
+            return
+        target = random.choice(VERB_DATA)
+        all_answers = [v['answer'] for v in VERB_DATA if v['answer'] != target['answer']]
+        distractors = random.sample(all_answers, 2)
+        choices = [target['answer']] + distractors
+        random.shuffle(choices)
+        correct_idx = choices.index(target['answer']) + 1
+        user_quiz_state[user_id] = {'correct_answer': correct_idx}
+        reply_text = f"{target['word']}\n"
+        for i, choice in enumerate(choices, 1):
+            reply_text += f'{i}. {choice}\n'
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply_text.strip())]))
+        return
+    if user_id in user_quiz_state and user_input.isdigit():
+        correct_answer = user_quiz_state[user_id]['correct_answer']
+        if int(user_input) == correct_answer:
+            reply = 'せいかい(正解) 정답!!'
+        else:
+            reply = 'ごとう(誤答) 오답!!'
+        user_quiz_state.pop(user_id, None)
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text=reply)]))
+        return
+    if user_input.startswith('#그림'):
+        word = user_input[3:].strip()
+        if not word:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='사용법: #그림 고양이\n단어를 입력해주세요!')]))
+            return
+        try:
+            cached_filename = f'{word}.png'
+            cached_filepath = os.path.join('static', cached_filename)
+            if os.path.exists(cached_filepath):
+                app.logger.info(f'캐시된 이미지 사용: {cached_filename}')
+                filename = cached_filename
+            else:
+                try:
+                    line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
+                    app.logger.info('로딩 애니메이션 표시 성공')
+                except Exception as loading_err:
+                    app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
+                filename = generate_picture_card(word)
+            image_url = f'{request.host_url}static/{quote(filename)}'
+            if image_url.startswith('http://'):
+                image_url = image_url.replace('http://', 'https://', 1)
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[ImageMessage(original_content_url=image_url, preview_image_url=image_url)]))
+        except Exception as e:
+            app.logger.error(f'그림 카드 생성 오류: {e}')
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='그림 생성 중 오류가 발생했어요. 😢')]))
+        return
+    jp_picture_triggers = ['#図', '#はかる']
+    jp_picture_word = None
+    for trigger in jp_picture_triggers:
+        if user_input.startswith(trigger):
+            jp_picture_word = user_input[len(trigger):].strip()
+            break
+    if jp_picture_word is not None:
+        if not jp_picture_word:
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='使い方: #図 くじら\n単語を入力してください！')]))
+            return
+        try:
+            cached_filename = f'{jp_picture_word}.png'
+            cached_filepath = os.path.join('static', cached_filename)
+            if os.path.exists(cached_filepath):
+                app.logger.info(f'캐시된 이미지 사용(JP): {cached_filename}')
+                filename = cached_filename
+            else:
+                try:
+                    line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
+                except Exception as loading_err:
+                    app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
+                filename = generate_picture_card_jp(jp_picture_word)
+            image_url = f'{request.host_url}static/{quote(filename)}'
+            if image_url.startswith('http://'):
+                image_url = image_url.replace('http://', 'https://', 1)
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[ImageMessage(original_content_url=image_url, preview_image_url=image_url)]))
+        except Exception as e:
+            app.logger.error(f'그림 카드(JP) 생성 오류: {e}')
+            line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='画像生成中にエラーが発生しました。😢')]))
+        return
+    if re.fullmatch('[a-zA-Z\\s]+', user_input):
+        app.logger.info('Input is English only.')
+        return
+    if user_input == '#예약':
+        buttons_template = ButtonsTemplate(text='어떤 플랜으로 예약하시겠어요?', actions=[URIAction(label='베이직 예약하기', uri='https://liff.line.me/2009473953-5Fzd6NXy?plan=basic'), URIAction(label='프리미엄 예약하기', uri='https://liff.line.me/2009473953-5Fzd6NXy?plan=premium')])
+        template_message = TemplateMessage(alt_text='예약 안내', template=buttons_template)
+        line_bot_api.reply_message(ReplyMessageRequest(reply_token=event.reply_token, messages=[template_message]))
+        return
+    settings = get_user_settings(user_id)
+    if not settings['translation']:
+        return
+    try:
+        display_text, audio_target = translate_text(user_input, user_id)
+        messages = [TextMessage(text=display_text)]
+        if audio_target and settings['voice']:
+            try:
+                detected_source = detect_language(user_input)
+                voice_choice = 'nova' if detected_source == '한국어' else 'onyx'
+                filename, duration_ms = generate_tts_audio(audio_target, voice=voice_choice)
+                audio_url = f'{request.host_url}static/{filename}'
+                if audio_url.startswith('http://'):
+                    audio_url = audio_url.replace('http://', 'https://', 1)
+                messages.append(AudioMessage(original_content_url=audio_url, duration=duration_ms))
+            except Exception as e:
+                app.logger.error(f'TTS 생성 중 오류: {e}')
+        reply_message_request = ReplyMessageRequest(reply_token=event.reply_token, messages=messages)
+        line_bot_api.reply_message(reply_message_request)
+    except Exception as e:
+        app.logger.exception(f'Error during translation occurred: {e}')
+        reply_message_request = ReplyMessageRequest(reply_token=event.reply_token, messages=[TextMessage(text='번역 중 오류가 발생 했어요.')])
+        line_bot_api.reply_message(reply_message_request)

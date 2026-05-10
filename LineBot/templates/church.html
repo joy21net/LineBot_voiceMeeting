@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>예수님 교회</title>
+    <!-- 기존 static 경로가 아닌 /jc/static 등의 우회 경로가 필요할 수 있으나 우선 기본 static으로 시도 -->
+    <link rel="stylesheet" href="/jc/static/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section id="joinView" class="join-view">
+        <div id="petalLayer" class="petal-layer" aria-hidden="true"></div>
+        <div class="brand">
+          <h1 class="sr-only">예수님 교회</h1>
+          <svg class="pop-title" viewBox="0 0 450 92" role="img" aria-label="예수님 교회">
+            <defs>
+              <linearGradient id="titleGradient" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" stop-color="#ffc46f" />
+                <stop offset="50%" stop-color="#f28a24" />
+                <stop offset="100%" stop-color="#c45716" />
+              </linearGradient>
+            </defs>
+            <text class="title-stroke-outer" x="225" y="62" text-anchor="middle">예수님 교회</text>
+            <text class="title-stroke-inner" x="225" y="62" text-anchor="middle">예수님 교회</text>
+            <text class="title-fill" x="225" y="62" text-anchor="middle">예수님 교회</text>
+          </svg>
+        </div>
+        <form id="joinForm" class="join-form">
+          <label class="sr-only" for="nameInput">이름</label>
+          <input id="nameInput" name="name" autocomplete="name" required maxlength="24" placeholder="이름을 입력하세요" />
+          <button type="submit">온라인 예배 참석하기</button>
+          <p id="joinError" class="error" role="alert"></p>
+        </form>
+      </section>
+
+      <section id="roomView" class="room-view" hidden>
+        <header class="topbar">
+          <button id="leaveButton" class="leave-button" type="button">나가기</button>
+          <div class="title-group">
+            <h2 id="roomName" class="room-name">예수님 교회</h2>
+            <strong id="memberCount">0명 입장</strong>
+          </div>
+          <span class="topbar-spacer" aria-hidden="true"></span>
+        </header>
+
+        <section class="speaker-strip" aria-live="polite">
+          <p class="section-label">말하고 있는 사람</p>
+          <div id="activeSpeakers" class="active-speakers">아직 말하는 사람이 없습니다.</div>
+        </section>
+
+        <footer class="talkbar">
+          <section class="bottom-people" aria-label="입장자">
+            <p class="section-label">입장자</p>
+            <ul id="peopleList" class="people-list"></ul>
+          </section>
+          <p id="statusText">말하기 버튼을 누르면 내 음성이 온라인 예배에 들립니다.</p>
+          <button id="talkButton" class="talk-button" type="button" aria-pressed="false">
+            <span class="talk-dot"></span>
+            <span id="talkButtonText">말하기 OFF</span>
+          </button>
+        </footer>
+      </section>
+    </main>
+    <script src="/jc/static/app.js" type="module"></script>
+  </body>
+</html>
