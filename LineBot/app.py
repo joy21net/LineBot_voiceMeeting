@@ -23,6 +23,7 @@ import unicodedata
 import uuid
 import subprocess
 import io
+import base64
 import requests as http_requests
 from PIL import Image, ImageDraw, ImageFont
 from urllib.parse import quote
@@ -290,9 +291,12 @@ def generate_picture_card(korean_word):
     hiragana = lines[1].strip() if len(lines) > 1 else japanese_word
     korean_pron = japanese_to_korean_pronunciation(hiragana)
     app.logger.info(f'그림 카드 생성: {korean_word} → {japanese_word} ({hiragana}) [{korean_pron}]')
-    image_response = client.images.generate(model='dall-e-3', prompt=f'A cute, colorful, high-quality illustration of a {korean_word}. Clean and simple style, white or light solid background. IMPORTANT: The image must contain ABSOLUTELY NO text, NO letters, NO words, NO characters, NO writing, NO signs, NO labels, NO watermarks of any kind. Pure illustration only.', size='1024x1024', quality='standard', n=1)
-    temp_url = image_response.data[0].url
-    img_data = http_requests.get(temp_url).content
+    image_response = client.images.generate(model='gpt-image-2', prompt=f'A cute, colorful, high-quality illustration of a {korean_word}. Clean and simple style, white or light solid background. IMPORTANT: The image must contain ABSOLUTELY NO text, NO letters, NO words, NO characters, NO writing, NO signs, NO labels, NO watermarks of any kind. Pure illustration only.', size='1024x1024', n=1)
+    if image_response.data[0].b64_json:
+        img_data = base64.b64decode(image_response.data[0].b64_json)
+    else:
+        temp_url = image_response.data[0].url
+        img_data = http_requests.get(temp_url).content
     ai_image = Image.open(io.BytesIO(img_data)).convert('RGB')
     text_area_height = 220
     combined_width = ai_image.width
@@ -337,9 +341,12 @@ def generate_picture_card_jp(japanese_word):
         hiragana = reading_response.choices[0].message.content.strip()
     korean_pron = japanese_to_korean_pronunciation(hiragana)
     app.logger.info(f'그림 카드(JP) 생성: {japanese_word} ({hiragana}) → {korean_word} [{korean_pron}]')
-    image_response = client.images.generate(model='dall-e-3', prompt=f'A cute, colorful, high-quality illustration of a {korean_word}. Clean and simple style, white or light solid background. IMPORTANT: The image must contain ABSOLUTELY NO text, NO letters, NO words, NO characters, NO writing, NO signs, NO labels, NO watermarks of any kind. Pure illustration only.', size='1024x1024', quality='standard', n=1)
-    temp_url = image_response.data[0].url
-    img_data = http_requests.get(temp_url).content
+    image_response = client.images.generate(model='gpt-image-2', prompt=f'A cute, colorful, high-quality illustration of a {korean_word}. Clean and simple style, white or light solid background. IMPORTANT: The image must contain ABSOLUTELY NO text, NO letters, NO words, NO characters, NO writing, NO signs, NO labels, NO watermarks of any kind. Pure illustration only.', size='1024x1024', n=1)
+    if image_response.data[0].b64_json:
+        img_data = base64.b64decode(image_response.data[0].b64_json)
+    else:
+        temp_url = image_response.data[0].url
+        img_data = http_requests.get(temp_url).content
     ai_image = Image.open(io.BytesIO(img_data)).convert('RGB')
     text_area_height = 280
     combined_width = ai_image.width
@@ -647,11 +654,12 @@ def handle_message(event):
                 app.logger.info(f'캐시된 이미지 사용: {cached_filename}')
                 filename = cached_filename
             else:
-                try:
-                    line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
-                    app.logger.info('로딩 애니메이션 표시 성공')
-                except Exception as loading_err:
-                    app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
+                if event.source.type == 'user':
+                    try:
+                        line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
+                        app.logger.info('로딩 애니메이션 표시 성공')
+                    except Exception as loading_err:
+                        app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
                 filename = generate_picture_card(word)
             
             base_url = get_base_url()
@@ -678,10 +686,11 @@ def handle_message(event):
                 app.logger.info(f'캐시된 이미지 사용(JP): {cached_filename}')
                 filename = cached_filename
             else:
-                try:
-                    line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
-                except Exception as loading_err:
-                    app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
+                if event.source.type == 'user':
+                    try:
+                        line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=30))
+                    except Exception as loading_err:
+                        app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
                 filename = generate_picture_card_jp(jp_picture_word)
             
             base_url = get_base_url()
@@ -703,6 +712,12 @@ def handle_message(event):
     if not settings['translation']:
         return
     try:
+        if event.source.type == 'user':
+            try:
+                line_bot_api.show_loading_animation(ShowLoadingAnimationRequest(chat_id=user_id, loading_seconds=10))
+            except Exception as loading_err:
+                app.logger.warning(f'로딩 애니메이션 표시 실패 (무시): {loading_err}')
+                
         display_text, audio_target = translate_text(user_input, user_id)
         messages = [TextMessage(text=display_text)]
         if audio_target and settings['voice']:

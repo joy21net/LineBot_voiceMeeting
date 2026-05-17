@@ -20,7 +20,6 @@ class Participant:
     room: str
     ws: web.WebSocketResponse
     speaking: bool = False
-    voice_active: bool = False
 
 
 rooms: dict[str, dict[str, Participant]] = {}
@@ -36,7 +35,6 @@ def room_snapshot(room: str) -> dict:
                 "id": person.id,
                 "name": person.name,
                 "speaking": person.speaking,
-                "voiceActive": person.voice_active,
             }
             for person in people.values()
         ],
@@ -106,29 +104,23 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
 
             elif msg_type == "speaking":
                 want_on = bool(data.get("on"))
-                current_speakers = [
-                    p for p in rooms.get(room, {}).values() if p.speaking and p.id != participant_id
-                ]
-                if want_on and len(current_speakers) >= 2:
-                    await send_json(
-                        ws,
-                        {
-                            "type": "speaking-denied",
-                            "reason": "이미 두 명이 말하고 있습니다.",
-                        },
-                    )
-                    continue
-
+                
+                if want_on:
+                    current_speakers = [
+                        p for p in rooms.get(room, {}).values() if p.speaking and p.id != participant_id
+                    ]
+                    for p in current_speakers:
+                        p.speaking = False
+                        await send_json(
+                            p.ws,
+                            {
+                                "type": "speaking-forced-off",
+                                "reason": "다른 사람이 마이크를 켰습니다.",
+                            },
+                        )
+                
                 person.speaking = want_on
-                if not want_on:
-                    person.voice_active = False
                 await broadcast_state(room)
-
-            elif msg_type == "voice-active":
-                active = bool(data.get("active")) and person.speaking
-                if person.voice_active != active:
-                    person.voice_active = active
-                    await broadcast_state(room)
 
     finally:
         people = rooms.get(room, {})

@@ -36,12 +36,12 @@
 
       <section id="roomView" class="room-view" hidden>
         <header class="topbar">
-          <button id="leaveButton" class="leave-button" type="button">나가기</button>
+          <span class="topbar-spacer" aria-hidden="true"></span>
           <div class="title-group">
             <h2 id="roomName" class="room-name">예수님 교회</h2>
             <strong id="memberCount">0명 입장</strong>
           </div>
-          <span class="topbar-spacer" aria-hidden="true"></span>
+          <button id="leaveButton" class="leave-button" type="button">나가기</button>
         </header>
 
         <section class="speaker-strip" aria-live="polite">
@@ -59,6 +59,12 @@
             <span class="talk-dot"></span>
             <span id="talkButtonText">말하기 OFF</span>
           </button>
+          <div class="volume-control">
+            <label for="volumeSlider" class="sr-only">스피커 볼륨</label>
+            <span class="volume-icon" aria-hidden="true">🔊</span>
+            <input type="range" id="volumeSlider" class="volume-slider" min="0" max="100" value="100">
+            <span id="volumeLabel" class="volume-label">100%</span>
+          </div>
         </footer>
       </section>
     </main>

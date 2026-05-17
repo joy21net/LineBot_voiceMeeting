@@ -15,7 +15,7 @@
 
 @font-face {
   font-family: "Goyang";
-  src: url("/static/assets/Goyang.woff") format("woff");
+  src: url("assets/Goyang.woff") format("woff");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -57,7 +57,7 @@ input {
   overflow: hidden;
   background:
     linear-gradient(180deg, rgba(14, 30, 24, 0.08), rgba(14, 30, 24, 0.46)),
-    url("/static/assets/church-meadow-bg.png") center / cover no-repeat;
+    url("assets/church-meadow-bg.png") center / cover no-repeat;
 }
 
 .join-view::after {
@@ -303,15 +303,21 @@ input {
   display: flex;
   gap: 8px;
   margin: 0 -16px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
   padding: 0 16px 2px;
   list-style: none;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  max-height: 25vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: flex-start;
 }
 
 .people-list::-webkit-scrollbar {
-  display: none;
+  width: 4px;
+}
+.people-list::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 4px;
 }
 
 .person {
@@ -432,6 +438,63 @@ input {
 .talk-button.on .talk-dot {
   background: var(--speaking);
   box-shadow: 0 0 0 7px rgba(240, 180, 41, 0.22);
+}
+
+.volume-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #f8faf8;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-top: 2px;
+}
+
+.volume-icon {
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.volume-slider {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: #dfe5de;
+  border-radius: 3px;
+  outline: none;
+  transition: background 0.3s ease;
+  padding: 0;
+  border: none;
+}
+
+.volume-slider.ducked {
+  background: #ffd97d; /* highlight color when ducked */
+}
+
+.volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  transition: transform 0.2s ease, background 0.3s ease;
+}
+
+.volume-slider.ducked::-webkit-slider-thumb {
+  background: var(--warn);
+}
+
+.volume-label {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--muted);
+  min-width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (min-width: 720px) {

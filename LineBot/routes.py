@@ -70,18 +70,18 @@ def init_routes(app, handler):
     def root_redirect():
         return redirect("/th")
 
-    @app.route("/th")
+    @app.route("/th", strict_slashes=False)
     def index():
         return render_template("linbot_v5.html")
 
-    @app.route("/jc")
+    @app.route("/jc", strict_slashes=False)
     def church_page():
         return render_template("church.html")
 
     @app.route("/jc/static/<path:filename>")
     def church_static(filename):
         # 다른 프로젝트의 static 폴더에서 직접 파일을 읽어옵니다.
-        church_static_dir = "/Users/ijoy/Documents/Codex/2026-05-03/https-github-com-joy21net-voicemeeting-git/static"
+        church_static_dir = os.path.join(os.path.dirname(__file__), "..", "voiceMeeting", "static")
         return send_from_directory(church_static_dir, filename)
 
     @app.route("/robots.txt")
