@@ -16,18 +16,263 @@ const volumeSlider = document.querySelector("#volumeSlider");
 const volumeLabel = document.querySelector("#volumeLabel");
 
 let baseVolume = 100;
-let audioCtx = null;
-const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
-
 let ws, myId;
-let localStream = null;
-let audioTrack = null;
 const room = "jesus-church";
 const roomTitle = "예수님 교회";
 let participants = new Map();
-// peerId -> { pc, makingOffer, ignoreOffer, isSettingRemoteAnswerPending, polite }
-const peerMap = new Map();
 let wantingToSpeak = false;
+
+// ── Web Audio API 기반 순수 PCM 스트리밍 ─────────────────────────────────────
+// 음악 테스트에서 음정이 낮아지고 느려지는 현상을 막기 위해, 각 청크에
+// 실제 캡처 샘플레이트를 함께 실어 수신자가 같은 속도로 재생하게 합니다.
+
+const TARGET_SAMPLE_RATE = 48000;
+const CAPTURE_BUFFER_SIZE = 4096;
+const AUDIO_PACKET_HEADER_BYTES = 12;
+const AUDIO_PACKET_MAGIC = [0x50, 0x43, 0x4d, 0x31]; // "PCM1"
+const START_BUFFER_SECONDS = 0.18;
+const MAX_BUFFER_SECONDS = 1.5;
+const MAX_SEND_BUFFER_BYTES = 512 * 1024;
+const OUTPUT_GAIN_BOOST = 12.0;
+
+// 송신측 변수
+let recordCtx = null;
+let localStream = null;
+let micSource = null;
+let processor = null;
+
+// 수신측 변수
+let playCtx = null;
+let masterGain = null;
+let outputLimiter = null;
+let nextPlayTime = 0;
+
+function createAudioContext(options = {}) {
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  try {
+    return new AudioCtor(options);
+  } catch (e) {
+    return new AudioCtor();
+  }
+}
+
+// ── 수신: PCM 재생 ───────────────────────────────────────────────────────────
+function initReceiver() {
+  if (!playCtx) {
+    playCtx = createAudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: "interactive" });
+    masterGain = playCtx.createGain();
+    outputLimiter = playCtx.createDynamicsCompressor();
+
+    outputLimiter.threshold.value = -8;
+    outputLimiter.knee.value = 0;
+    outputLimiter.ratio.value = 20;
+    outputLimiter.attack.value = 0.003;
+    outputLimiter.release.value = 0.18;
+
+    masterGain.gain.value = getOutputGain();
+    masterGain.connect(outputLimiter);
+    outputLimiter.connect(playCtx.destination);
+  }
+  if (playCtx.state === "suspended") {
+    playCtx.resume().catch((e) => console.error(e));
+  }
+
+  // ★ iOS Safari AudioContext 잠금 해제 꼼수: 아주 짧은 무음 즉시 재생
+  try {
+    const silentBuffer = playCtx.createBuffer(1, 1, playCtx.sampleRate);
+    const dummySource = playCtx.createBufferSource();
+    dummySource.buffer = silentBuffer;
+    dummySource.connect(playCtx.destination);
+    dummySource.start();
+  } catch(e) {}
+}
+
+// 화면을 터치할 때마다 혹시라도 잠겨있는 오디오 엔진을 강제로 깨움
+const unlockAudio = () => {
+  if (playCtx && playCtx.state === 'suspended') {
+    playCtx.resume().catch(()=>{});
+  }
+};
+document.body.addEventListener('click', unlockAudio);
+document.body.addEventListener('touchstart', unlockAudio);
+
+function hasPacketHeader(view) {
+  return (
+    view.byteLength >= AUDIO_PACKET_HEADER_BYTES &&
+    view.getUint8(0) === AUDIO_PACKET_MAGIC[0] &&
+    view.getUint8(1) === AUDIO_PACKET_MAGIC[1] &&
+    view.getUint8(2) === AUDIO_PACKET_MAGIC[2] &&
+    view.getUint8(3) === AUDIO_PACKET_MAGIC[3]
+  );
+}
+
+function decodePcmPacket(arrayBuffer) {
+  const view = new DataView(arrayBuffer);
+  let offset = 0;
+  let sampleRate = TARGET_SAMPLE_RATE;
+
+  if (hasPacketHeader(view)) {
+    sampleRate = view.getUint32(4, true);
+    const channelCount = view.getUint16(8, true);
+    if (channelCount !== 1) return null;
+    offset = AUDIO_PACKET_HEADER_BYTES;
+  }
+
+  if (!Number.isFinite(sampleRate) || sampleRate < 3000 || sampleRate > 192000) {
+    sampleRate = TARGET_SAMPLE_RATE;
+  }
+
+  const pcmByteLength = arrayBuffer.byteLength - offset;
+  if (pcmByteLength < 2) return null;
+
+  const length = Math.floor(pcmByteLength / 2);
+  const pcmView = new DataView(arrayBuffer, offset, length * 2);
+  const floatArray = new Float32Array(length);
+
+  for (let i = 0; i < length; i++) {
+    const int16 = pcmView.getInt16(i * 2, true);
+    floatArray[i] = int16 < 0 ? int16 / 0x8000 : int16 / 0x7FFF;
+  }
+
+  return { sampleRate, samples: floatArray };
+}
+
+function receiveAudioChunk(arrayBuffer) {
+  if (!playCtx) return;
+
+  const packet = decodePcmPacket(arrayBuffer);
+  if (!packet) return;
+
+  const audioBuffer = playCtx.createBuffer(1, packet.samples.length, packet.sampleRate);
+  audioBuffer.getChannelData(0).set(packet.samples);
+
+  const source = playCtx.createBufferSource();
+  source.buffer = audioBuffer;
+  source.connect(masterGain);
+
+  const currentTime = playCtx.currentTime;
+  
+  if (nextPlayTime > currentTime + MAX_BUFFER_SECONDS) {
+    nextPlayTime = currentTime + START_BUFFER_SECONDS;
+  }
+
+  if (nextPlayTime < currentTime) {
+    nextPlayTime = currentTime + START_BUFFER_SECONDS;
+  }
+
+  if (Math.random() < 0.1) {
+     statusText.textContent = "🔊 정상적으로 송수신 중입니다.";
+  }
+
+  source.start(nextPlayTime);
+  nextPlayTime += audioBuffer.duration;
+}
+
+function teardownReceiver() {
+  if (playCtx) {
+    playCtx.close();
+    playCtx = null;
+  }
+  masterGain = null;
+  outputLimiter = null;
+  nextPlayTime = 0;
+}
+
+// ── 송신: 마이크 PCM 캡처 및 전송 ────────────────────────────────────────────
+function floatTo16BitPCM(output, offset, input) {
+  for (let i = 0; i < input.length; i++, offset += 2) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    output.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+}
+
+function encodePcmPacket(input, sampleRate) {
+  const buffer = new ArrayBuffer(AUDIO_PACKET_HEADER_BYTES + input.length * 2);
+  const view = new DataView(buffer);
+
+  view.setUint8(0, AUDIO_PACKET_MAGIC[0]);
+  view.setUint8(1, AUDIO_PACKET_MAGIC[1]);
+  view.setUint8(2, AUDIO_PACKET_MAGIC[2]);
+  view.setUint8(3, AUDIO_PACKET_MAGIC[3]);
+  view.setUint32(4, sampleRate, true);
+  view.setUint16(8, 1, true);
+  view.setUint16(10, input.length, true);
+  floatTo16BitPCM(view, AUDIO_PACKET_HEADER_BYTES, input);
+
+  return buffer;
+}
+
+let dummyAudio = null;
+
+async function startMic() {
+  try {
+    recordCtx = createAudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: "interactive" });
+
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { 
+        echoCancellation: false, 
+        noiseSuppression: false, 
+        autoGainControl: false,
+        channelCount: 1,
+        sampleRate: TARGET_SAMPLE_RATE,
+        sampleSize: 16,
+      },
+      video: false,
+    });
+
+    // 마이크 스트림 활성화를 강제하기 위한 더미 오디오
+    dummyAudio = new Audio();
+    dummyAudio.srcObject = localStream;
+    dummyAudio.muted = true;
+    dummyAudio.play().catch(()=>{});
+
+    if (recordCtx.state === "suspended") {
+      await recordCtx.resume();
+    }
+
+    micSource = recordCtx.createMediaStreamSource(localStream);
+    processor = recordCtx.createScriptProcessor(CAPTURE_BUFFER_SIZE, 1, 1);
+
+    processor.onaudioprocess = (e) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount > MAX_SEND_BUFFER_BYTES) return;
+
+      const inputData = e.inputBuffer.getChannelData(0);
+      const sampleRate = Math.round(e.inputBuffer.sampleRate || recordCtx.sampleRate || TARGET_SAMPLE_RATE);
+      const buffer = encodePcmPacket(inputData, sampleRate);
+
+      ws.send(buffer);
+
+      if (Math.random() < 0.1) {
+        statusText.textContent = "🎙️ 정상적으로 송수신 중입니다.";
+      }
+    };
+
+    const silentGain = recordCtx.createGain();
+    silentGain.gain.value = 0; 
+
+    micSource.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(recordCtx.destination); // 연결 필수
+
+    return true;
+  } catch (e) {
+    console.error(e);
+    setStatus("마이크 권한을 허용해야 말할 수 있습니다.");
+    return false;
+  }
+}
+
+function stopMic() {
+  if (processor) { processor.disconnect(); processor = null; }
+  if (micSource) { micSource.disconnect(); micSource = null; }
+  if (recordCtx) { recordCtx.close(); recordCtx = null; }
+  if (dummyAudio) { dummyAudio.pause(); dummyAudio.srcObject = null; dummyAudio = null; }
+  if (localStream) {
+    localStream.getTracks().forEach((t) => t.stop());
+    localStream = null;
+  }
+}
 
 // ── 꽃잎 ─────────────────────────────────────────────────────────────────────
 function createPetals() {
@@ -61,24 +306,15 @@ function send(payload) {
 
 function initials(name) { return [...name.trim()].slice(0, 2).join("").toUpperCase() || "?"; }
 
-// ── AudioContext (GainNode 증폭용) ──────────────────────────────────────────
-function getAudioCtx() {
-  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-  return audioCtx;
+// ── 볼륨 ─────────────────────────────────────────────────────────────────────
+function getOutputGain() {
+  return (baseVolume / 100) * OUTPUT_GAIN_BOOST;
 }
 
-// ── 볼륨 ─────────────────────────────────────────────────────────────────────
 function applyVolume() {
-  volumeSlider.value = baseVolume;
-  volumeLabel.textContent = `${baseVolume}%`;
-  document.querySelectorAll("audio[data-peer]").forEach((a) => {
-    if (a._gainNode) {
-      a._gainNode.gain.value = (baseVolume / 100) * 5;
-    } else {
-      a.volume = baseVolume / 100;
-    }
-  });
+  if (volumeSlider) volumeSlider.value = baseVolume;
+  if (volumeLabel) volumeLabel.textContent = `${baseVolume}%`;
+  if (masterGain) masterGain.gain.value = getOutputGain();
 }
 
 if (volumeSlider) {
@@ -86,186 +322,6 @@ if (volumeSlider) {
     baseVolume = parseInt(e.target.value, 10);
     applyVolume();
   });
-}
-
-// ── 원격 오디오 ───────────────────────────────────────────────────────────────
-function getOrCreateAudio(peerId) {
-  let audio = document.querySelector(`audio[data-peer="${peerId}"]`);
-  if (!audio) {
-    audio = document.createElement("audio");
-    audio.dataset.peer = peerId;
-    audio.autoplay = true;
-    audio.playsInline = true;
-    document.body.append(audio);
-  }
-  return audio;
-}
-
-// GainNode로 스트림을 증폭하여 출력
-function connectGain(peerId, stream) {
-  const ctx = getAudioCtx();
-  // 기존 gain 해제
-  const existing = document.querySelector(`audio[data-peer="${peerId}"]`);
-  if (existing?._gainNode) { try { existing._gainNode.disconnect(); } catch {} }
-
-  const src = ctx.createMediaStreamSource(stream);
-  const gain = ctx.createGain();
-  gain.gain.value = (baseVolume / 100) * 5; // 최대 500% 증폭
-  src.connect(gain);
-  gain.connect(ctx.destination);
-
-  const audio = getOrCreateAudio(peerId);
-  audio._gainNode = gain;
-  audio.srcObject = stream;
-  audio.volume = 0; // GainNode로만 출력, audio 태그 직접 출력 차단
-  audio.play().catch(() => {});
-  return audio;
-}
-
-// ── MDN Perfect Negotiation 패턴으로 Peer 생성 ───────────────────────────────
-// polite=true : 충돌 시 내 offer를 포기하고 상대 offer를 수용 (ID가 큰 쪽)
-// polite=false: 충돌 시 내 offer를 고수 (ID가 작은 쪽, 항상 먼저 offer)
-function createPeer(peerId, polite) {
-  if (peerMap.has(peerId)) return peerMap.get(peerId);
-
-  const pc = new RTCPeerConnection(rtcConfig);
-  const state = { pc, polite, makingOffer: false, ignoreOffer: false, isSettingRemoteAnswerPending: false };
-  peerMap.set(peerId, state);
-
-  // 현재 보내고 있는 트랙이 있으면 추가
-  if (localStream && audioTrack) {
-    pc.addTrack(audioTrack, localStream);
-  }
-
-  // ── Perfect Negotiation: onnegotiationneeded ─────────────────────────────
-  pc.onnegotiationneeded = async () => {
-    try {
-      state.makingOffer = true;
-      await pc.setLocalDescription(); // 인수 없이 호출 → 자동으로 offer/answer 생성
-      send({ type: "signal", to: peerId, data: { description: pc.localDescription } });
-    } catch (e) {
-      console.error("negotiationneeded error:", e);
-    } finally {
-      state.makingOffer = false;
-    }
-  };
-
-  pc.onicecandidate = ({ candidate }) => {
-    if (candidate) send({ type: "signal", to: peerId, data: { candidate } });
-  };
-
-  pc.ontrack = ({ track, streams }) => {
-    track.onunmute = () => {
-      const audio = getOrCreateAudio(peerId);
-      if (audio._gainNode) return; // 이미 연결됨
-      connectGain(peerId, streams[0]);
-    };
-  };
-
-  pc.onconnectionstatechange = () => {
-    if (["closed", "failed", "disconnected"].includes(pc.connectionState)) closePeer(peerId);
-  };
-
-  return state;
-}
-
-function closePeer(peerId) {
-  const s = peerMap.get(peerId);
-  if (s) { s.pc.close(); peerMap.delete(peerId); }
-  document.querySelector(`audio[data-peer="${peerId}"]`)?.remove();
-}
-
-// ── Perfect Negotiation: 수신 신호 처리 ──────────────────────────────────────
-async function handleSignal({ from: peerId, data }) {
-  // 아직 peer가 없으면 만든다 (상대방이 먼저 들어온 경우 → 나는 polite)
-  const polite = !peerMap.has(peerId) ? true : peerMap.get(peerId).polite;
-  const state = createPeer(peerId, polite);
-  const { pc } = state;
-
-  try {
-    if (data.description) {
-      const desc = data.description;
-      const readyForOffer =
-        !state.makingOffer &&
-        (pc.signalingState === "stable" || state.isSettingRemoteAnswerPending);
-      const offerCollision = desc.type === "offer" && !readyForOffer;
-
-      state.ignoreOffer = !state.polite && offerCollision;
-      if (state.ignoreOffer) return;
-
-      state.isSettingRemoteAnswerPending = desc.type === "answer";
-      await pc.setRemoteDescription(desc); // 이것이 polite peer의 rollback을 자동 처리
-      state.isSettingRemoteAnswerPending = false;
-
-      if (desc.type === "offer") {
-        await pc.setLocalDescription(); // 자동으로 answer 생성
-        send({ type: "signal", to: peerId, data: { description: pc.localDescription } });
-      }
-    } else if (data.candidate) {
-      try {
-        await pc.addIceCandidate(data.candidate);
-      } catch (e) {
-        if (!state.ignoreOffer) console.error(e);
-      }
-    }
-  } catch (e) {
-    console.error("handleSignal error:", e);
-  }
-}
-
-// ── 새 참가자 연결 ─────────────────────────────────────────────────────────────
-async function reconcilePeers() {
-  for (const id of peerMap.keys()) {
-    if (!participants.has(id)) closePeer(id);
-  }
-  if (!myId) return;
-
-  for (const { id } of participants.values()) {
-    if (id === myId || peerMap.has(id)) continue;
-    // ID 작은 쪽 = impolite (먼저 offer), 큰 쪽 = polite
-    const polite = myId > id;
-    const state = createPeer(id, polite);
-    if (!polite) {
-      // impolite(ID 작은) 쪽이 offer 시작
-      // onnegotiationneeded가 자동으로 발동함 (addTrack 또는 트랜시버 추가 시)
-      // 트랙이 없는 경우에도 offer를 보내기 위해 recvonly 트랜시버 추가
-      if (!localStream) {
-        state.pc.addTransceiver("audio", { direction: "recvonly" });
-      }
-    }
-  }
-}
-
-// ── 마이크 ON/OFF ─────────────────────────────────────────────────────────────
-async function updateMic(on) {
-  if (on) {
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
-        video: false,
-      });
-      audioTrack = localStream.getAudioTracks()[0];
-      // 기존 모든 peer에 트랙 추가 → onnegotiationneeded 자동 발동 → 재협상
-      for (const { pc } of peerMap.values()) {
-        pc.addTrack(audioTrack, localStream);
-      }
-    } catch (e) {
-      console.error(e);
-      setStatus("마이크 권한을 허용해야 말할 수 있습니다.");
-      return false;
-    }
-  } else {
-    if (audioTrack) {
-      for (const { pc } of peerMap.values()) {
-        const sender = pc.getSenders().find((s) => s.track === audioTrack);
-        if (sender) pc.removeTrack(sender); // → onnegotiationneeded 자동 발동
-      }
-      audioTrack.stop();
-      audioTrack = null;
-      localStream = null;
-    }
-  }
-  return true;
 }
 
 // ── 렌더링 ────────────────────────────────────────────────────────────────────
@@ -314,27 +370,39 @@ function render() {
 // ── 입장 ─────────────────────────────────────────────────────────────────────
 async function join(name, roomNameValue) {
   joinError.textContent = "";
+
+  // ★ 입장 직후 (사용자 제스처 시점) 수신 준비 완료
+  initReceiver();
+
   ws = new WebSocket(wsUrl(name, roomNameValue));
+  ws.binaryType = "arraybuffer"; // ArrayBuffer로 수신
 
   ws.addEventListener("message", async (ev) => {
+    // ── 바이너리: 순수 PCM 오디오 청크 ──────────────────────────────────────
+    if (ev.data instanceof ArrayBuffer || ev.data instanceof Blob) {
+      const arrayBuffer = ev.data instanceof Blob ? await ev.data.arrayBuffer() : ev.data;
+      receiveAudioChunk(arrayBuffer);
+      return;
+    }
+
+    // ── JSON ─────────────────────────────────────────────────────────────────
     const msg = JSON.parse(ev.data);
     if (msg.type === "welcome") {
       myId = msg.id;
     } else if (msg.type === "room-state") {
       participants = new Map(msg.participants.map((p) => [p.id, p]));
       render();
-      await reconcilePeers();
-    } else if (msg.type === "signal") {
-      await handleSignal(msg);
     } else if (msg.type === "speaking-denied" || msg.type === "speaking-forced-off") {
       wantingToSpeak = false;
-      await updateMic(false);
-      setStatus(msg.reason);
+      stopMic();
+      send({ type: "speaking", on: false });
+      setStatus(msg.reason ?? "말하기가 종료되었습니다.");
       render();
     }
   });
 
   ws.addEventListener("close", () => setStatus("서버 연결이 끊겼습니다."));
+
   joinView.hidden = true;
   roomView.hidden = false;
   setStatus("온라인 예배에 참석했습니다.");
@@ -342,12 +410,11 @@ async function join(name, roomNameValue) {
 
 // ── 나가기 ────────────────────────────────────────────────────────────────────
 function leave() {
+  stopMic();
   send({ type: "speaking", on: false });
-  for (const id of [...peerMap.keys()]) closePeer(id);
-  localStream?.getTracks().forEach((t) => t.stop());
+  teardownReceiver();
   ws?.close();
   ws = myId = undefined;
-  localStream = audioTrack = null;
   participants = new Map();
   wantingToSpeak = false;
   roomView.hidden = true;
@@ -368,14 +435,25 @@ joinForm.addEventListener("submit", async (e) => {
 });
 
 talkButton.addEventListener("click", async () => {
+  // ★ 매우 중요: 버튼 클릭 즉시 AudioContext 활성화 (수신용)
+  if (playCtx && playCtx.state === "suspended") {
+    playCtx.resume().catch(e => console.error(e));
+  }
+
   const me = participants.get(myId);
   const next = !me?.speaking;
   wantingToSpeak = next;
-  if (next) setStatus("마이크 연결 중...");
-  const ok = await updateMic(next);
-  if (!ok) { wantingToSpeak = false; return; }
+
+  if (next) {
+    setStatus("마이크 연결 중...");
+    const ok = await startMic();
+    if (!ok) { wantingToSpeak = false; return; }
+  } else {
+    stopMic();
+  }
+
   send({ type: "speaking", on: next });
-  setStatus(next ? "말하기 요청 중입니다." : "말하기를 껐습니다.");
+  setStatus(next ? "🎙️ 말하고 있습니다..." : "마이크 꺼짐");
 });
 
 leaveButton.addEventListener("click", leave);

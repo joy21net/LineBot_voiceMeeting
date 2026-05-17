@@ -82,7 +82,11 @@ def init_routes(app, handler):
     def church_static(filename):
         # 다른 프로젝트의 static 폴더에서 직접 파일을 읽어옵니다.
         church_static_dir = os.path.join(os.path.dirname(__file__), "..", "voiceMeeting", "static")
-        return send_from_directory(church_static_dir, filename)
+        response = send_from_directory(church_static_dir, filename, max_age=0)
+        if filename == "app.js":
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.route("/robots.txt")
     @app.route("/favicon.ico")

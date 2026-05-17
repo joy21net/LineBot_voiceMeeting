@@ -3,15 +3,21 @@ import asyncio
 import json
 import ssl
 import uuid
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-
 ROOT = Path(__file__).parent
 STATIC_DIR = ROOT / "static"
 
+logging.basicConfig(
+    filename=str(ROOT / "server.log"),
+    level=logging.DEBUG,
+    format='%(asctime)s [%(levelname)s] %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 @dataclass
 class Participant:
@@ -20,7 +26,6 @@ class Participant:
     room: str
     ws: web.WebSocketResponse
     speaking: bool = False
-
 
 rooms: dict[str, dict[str, Participant]] = {}
 
@@ -56,6 +61,17 @@ async def broadcast(room: str, payload: dict, skip_id: str | None = None) -> Non
         await asyncio.gather(*(send_json(person.ws, payload) for person in targets))
 
 
+async def broadcast_audio(room: str, audio_bytes: bytes, skip_id: str) -> None:
+    """바이너리 오디오 청크를 같은 방의 다른 모든 참가자에게 전송"""
+    targets = [
+        person
+        for person in rooms.get(room, {}).values()
+        if person.id != skip_id and not person.ws.closed
+    ]
+    if targets:
+        await asyncio.gather(*(person.ws.send_bytes(audio_bytes) for person in targets))
+
+
 async def broadcast_state(room: str) -> None:
     await broadcast(room, room_snapshot(room))
 
@@ -74,40 +90,39 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
     person = Participant(id=participant_id, name=name, room=room, ws=ws)
 
     rooms.setdefault(room, {})[participant_id] = person
+    logger.info(f"User joined: {name} (ID: {participant_id}) in room {room}")
+
     await send_json(ws, {"type": "welcome", "id": participant_id, "room": room})
     await broadcast_state(room)
 
     try:
         async for msg in ws:
+            # ── 바이너리: 오디오 청크를 다른 참가자에게 중계 ─────────────────────
+            if msg.type == WSMsgType.BINARY:
+                logger.debug(f"Received {len(msg.data)} binary bytes from {name}")
+                await broadcast_audio(room, msg.data, skip_id=participant_id)
+                continue
+
             if msg.type != WSMsgType.TEXT:
+                logger.warning(f"Received unknown msg type from {name}: {msg.type}")
                 continue
 
             try:
                 data = json.loads(msg.data)
             except json.JSONDecodeError:
+                logger.warning(f"Invalid JSON from {name}")
                 continue
 
             msg_type = data.get("type")
+            logger.info(f"Received JSON type '{msg_type}' from {name}")
 
-            if msg_type == "signal":
-                target_id = data.get("to")
-                target = rooms.get(room, {}).get(target_id)
-                if target:
-                    await send_json(
-                        target.ws,
-                        {
-                            "type": "signal",
-                            "from": participant_id,
-                            "data": data.get("data"),
-                        },
-                    )
-
-            elif msg_type == "speaking":
+            if msg_type == "speaking":
                 want_on = bool(data.get("on"))
-                
+
                 if want_on:
                     current_speakers = [
-                        p for p in rooms.get(room, {}).values() if p.speaking and p.id != participant_id
+                        p for p in rooms.get(room, {}).values()
+                        if p.speaking and p.id != participant_id
                     ]
                     for p in current_speakers:
                         p.speaking = False
@@ -118,11 +133,13 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
                                 "reason": "다른 사람이 마이크를 켰습니다.",
                             },
                         )
-                
+
                 person.speaking = want_on
+                logger.info(f"User {name} speaking state changed to: {want_on}")
                 await broadcast_state(room)
 
     finally:
+        logger.info(f"User left: {name} (ID: {participant_id})")
         people = rooms.get(room, {})
         people.pop(participant_id, None)
         if not people:
@@ -150,7 +167,7 @@ def ssl_context(cert: str | None, key: str | None) -> ssl.SSLContext | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Mobile WebRTC voice meeting server")
+    parser = argparse.ArgumentParser(description="Voice meeting server (WebSocket audio streaming)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--cert", default=None)
