@@ -440,6 +440,45 @@ input {
   box-shadow: 0 0 0 7px rgba(240, 180, 41, 0.22);
 }
 
+.hymn-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.hymn-input {
+  min-width: 0;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 12px;
+  background: #f8faf8;
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.hymn-button {
+  height: 42px;
+  min-width: 54px;
+  border-radius: 8px;
+  padding: 0 12px;
+  background: #eef2ef;
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 900;
+}
+
+.hymn-button.primary {
+  background: var(--accent);
+  color: white;
+}
+
+.talkbar .hymn-status {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
 .volume-control {
   display: flex;
   align-items: center;

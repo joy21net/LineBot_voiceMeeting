@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+kis_trading_venv/
+.DS_Store
+logs/
+aiTrading/

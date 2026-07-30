@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>예수님 교회</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20260525-server-hymn-stream" />
   </head>
   <body>
     <main class="app">
@@ -54,6 +54,13 @@
             <ul id="peopleList" class="people-list"></ul>
           </section>
           <p id="statusText">말하기 버튼을 누르면 내 음성이 온라인 예배에 들립니다.</p>
+          <form id="hymnForm" class="hymn-control">
+            <label class="sr-only" for="hymnInput">찬송가 번호</label>
+            <input id="hymnInput" class="hymn-input" type="text" inputmode="numeric" autocomplete="off" placeholder="찬송가 번호" />
+            <button id="hymnPlayButton" class="hymn-button primary" type="submit">찬송가 시작</button>
+            <button id="hymnStopButton" class="hymn-button" type="button">정지</button>
+          </form>
+          <p id="hymnStatus" class="hymn-status">찬송가 대기 중</p>
           <button id="talkButton" class="talk-button" type="button" aria-pressed="false">
             <span class="talk-dot"></span>
             <span id="talkButtonText">말하기 OFF</span>
@@ -61,6 +68,6 @@
         </footer>
       </section>
     </main>
-    <script src="/static/app.js?v=20260518-audio-rate-v4-louder-limiter" type="module"></script>
+    <script src="/static/app.js?v=20260525-server-hymn-stream" type="module"></script>
   </body>
 </html>

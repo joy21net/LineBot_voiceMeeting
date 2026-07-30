@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # =========================================================================
-# PM2 기반 통합 서버 실행 스크립트 (LineBot & voiceMeeting)
+# PM2 기반 통합 서버 실행 스크립트 (LineBot & voiceMeeting & AiTrading)
 # =========================================================================
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
@@ -12,7 +12,7 @@ echo "🚀 PM2를 사용하여 서비스를 시작합니다..."
 echo "========================================"
 
 # 1. LineBot 가상환경 체크
-echo "[1/2] LineBot 가상환경(.venv) 확인 중..."
+echo "[1/3] LineBot 가상환경(.venv) 확인 중..."
 cd "$DIR/LineBot"
 if [ ! -d ".venv" ]; then
     echo "  가상환경 생성 및 패키지 설치 중..."
@@ -25,8 +25,21 @@ else
 fi
 
 # 2. voiceMeeting 가상환경 체크
-echo "[2/2] voiceMeeting 가상환경(.venv) 확인 중..."
+echo "[2/3] voiceMeeting 가상환경(.venv) 확인 중..."
 cd "$DIR/voiceMeeting"
+if [ ! -d ".venv" ]; then
+    echo "  가상환경 생성 및 패키지 설치 중..."
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    deactivate
+else
+    echo "  ✅ 가상환경 확인 완료"
+fi
+
+# 3. AiTrading 가상환경 체크
+echo "[3/3] AiTrading 가상환경(.venv) 확인 중..."
+cd "$DIR/AiTrading"
 if [ ! -d ".venv" ]; then
     echo "  가상환경 생성 및 패키지 설치 중..."
     python3 -m venv .venv
@@ -39,9 +52,9 @@ fi
 
 cd "$DIR"
 
-# 3. PM2로 실행
+# 4. PM2로 실행
 echo ""
-echo "🔥 PM2로 두 앱을 백그라운드 실행 및 자동 재시작 모드로 켭니다..."
+echo "🔥 PM2로 앱들을 백그라운드 실행 및 자동 재시작 모드로 켭니다..."
 pm2 start ecosystem.config.js
 
 # 4. 재부팅 시 자동 실행 등록 안내

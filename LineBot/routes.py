@@ -1,4 +1,5 @@
 import json
+import ipaddress
 import os
 import sqlite3
 import uuid
@@ -15,6 +16,17 @@ blocked_ips = set()
 
 # 차단할 악성 경로 패턴들
 MALICIOUS_PATTERNS = ["../", "..\\", "/cgi-bin/", "/bin/sh", "/etc/passwd", "php", ".env"]
+
+def _is_local_ip(ip_text):
+    try:
+        return ipaddress.ip_address(ip_text).is_loopback
+    except (TypeError, ValueError):
+        return ip_text in {"localhost"}
+
+def _first_forwarded_ip(header_value):
+    if not header_value:
+        return None
+    return header_value.split(",")[0].strip()
 
 def init_routes(app, handler):
     DB_PATH = os.path.join(os.path.dirname(__file__), "db.sqlite3")
@@ -37,19 +49,25 @@ def init_routes(app, handler):
 
     @app.before_request
     def filter_malicious_requests():
-        # 1. 실 사용자 IP 식별 (Cloudflare 대응)
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            client_ip = forwarded_for.split(",")[0].strip()
-        else:
-            client_ip = request.remote_addr
+        # 1. 실 사용자 IP 식별 (Cloudflare/nginx 대응)
+        transport_ip = request.remote_addr
+        proxy_client_ip = (
+            request.headers.get("CF-Connecting-IP")
+            or request.headers.get("X-Real-IP")
+            or _first_forwarded_ip(request.headers.get("X-Forwarded-For"))
+        )
+        client_ip = proxy_client_ip if _is_local_ip(transport_ip) and proxy_client_ip else transport_ip
 
-        # 2. 이미 차단된 IP인지 확인
+        # 2. 전달 헤더가 없는 순수 로컬 점검/개발 요청만 자동 차단에서 제외
+        if _is_local_ip(transport_ip) and not proxy_client_ip:
+            return None
+
+        # 3. 이미 차단된 IP인지 확인
         if client_ip in blocked_ips:
             app.logger.debug(f"Blocked request from {client_ip}")
             return abort(403, description="Blocked IP")
 
-        # 3. 경로 우회 및 쉘 실행 공격 패턴 검사
+        # 4. 경로 우회 및 쉘 실행 공격 패턴 검사
         # /callback 등 정상적인 경로는 통과
         if request.path == "/callback":
             return None
@@ -83,7 +101,7 @@ def init_routes(app, handler):
         # 다른 프로젝트의 static 폴더에서 직접 파일을 읽어옵니다.
         church_static_dir = os.path.join(os.path.dirname(__file__), "..", "voiceMeeting", "static")
         response = send_from_directory(church_static_dir, filename, max_age=0)
-        if filename == "app.js":
+        if filename in {"app.js", "styles.css"}:
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response

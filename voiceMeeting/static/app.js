@@ -14,6 +14,10 @@ const statusText = document.querySelector("#statusText");
 const petalLayer = document.querySelector("#petalLayer");
 const volumeSlider = document.querySelector("#volumeSlider");
 const volumeLabel = document.querySelector("#volumeLabel");
+const hymnForm = document.querySelector("#hymnForm");
+const hymnInput = document.querySelector("#hymnInput");
+const hymnStopButton = document.querySelector("#hymnStopButton");
+const hymnStatus = document.querySelector("#hymnStatus");
 
 let baseVolume = 100;
 let ws, myId;
@@ -26,7 +30,8 @@ let wantingToSpeak = false;
 // 음악 테스트에서 음정이 낮아지고 느려지는 현상을 막기 위해, 각 청크에
 // 실제 캡처 샘플레이트를 함께 실어 수신자가 같은 속도로 재생하게 합니다.
 
-const TARGET_SAMPLE_RATE = 48000;
+const CAPTURE_SAMPLE_RATE = 48000;
+const STREAM_SAMPLE_RATE = 32000;
 const CAPTURE_BUFFER_SIZE = 4096;
 const AUDIO_PACKET_HEADER_BYTES = 12;
 const AUDIO_PACKET_MAGIC = [0x50, 0x43, 0x4d, 0x31]; // "PCM1"
@@ -34,12 +39,16 @@ const START_BUFFER_SECONDS = 0.18;
 const MAX_BUFFER_SECONDS = 1.5;
 const MAX_SEND_BUFFER_BYTES = 512 * 1024;
 const OUTPUT_GAIN_BOOST = 12.0;
+const SILENCE_RMS_THRESHOLD = 0.006;
+const SILENCE_PEAK_THRESHOLD = 0.03;
+const SILENCE_HOLD_FRAMES = 6;
 
 // 송신측 변수
 let recordCtx = null;
 let localStream = null;
 let micSource = null;
 let processor = null;
+let activeFrameCountdown = 0;
 
 // 수신측 변수
 let playCtx = null;
@@ -59,7 +68,7 @@ function createAudioContext(options = {}) {
 // ── 수신: PCM 재생 ───────────────────────────────────────────────────────────
 function initReceiver() {
   if (!playCtx) {
-    playCtx = createAudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: "interactive" });
+    playCtx = createAudioContext({ sampleRate: CAPTURE_SAMPLE_RATE, latencyHint: "interactive" });
     masterGain = playCtx.createGain();
     outputLimiter = playCtx.createDynamicsCompressor();
 
@@ -109,7 +118,7 @@ function hasPacketHeader(view) {
 function decodePcmPacket(arrayBuffer) {
   const view = new DataView(arrayBuffer);
   let offset = 0;
-  let sampleRate = TARGET_SAMPLE_RATE;
+  let sampleRate = STREAM_SAMPLE_RATE;
 
   if (hasPacketHeader(view)) {
     sampleRate = view.getUint32(4, true);
@@ -119,7 +128,7 @@ function decodePcmPacket(arrayBuffer) {
   }
 
   if (!Number.isFinite(sampleRate) || sampleRate < 3000 || sampleRate > 192000) {
-    sampleRate = TARGET_SAMPLE_RATE;
+    sampleRate = STREAM_SAMPLE_RATE;
   }
 
   const pcmByteLength = arrayBuffer.byteLength - offset;
@@ -179,6 +188,60 @@ function teardownReceiver() {
 }
 
 // ── 송신: 마이크 PCM 캡처 및 전송 ────────────────────────────────────────────
+function downsampleBuffer(buffer, inputRate, outputRate) {
+  if (inputRate === outputRate) return buffer;
+
+  const sampleRateRatio = inputRate / outputRate;
+  const newLength = Math.round(buffer.length / sampleRateRatio);
+  const result = new Float32Array(newLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
+    let accum = 0;
+    let count = 0;
+
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
+      accum += buffer[i];
+      count++;
+    }
+
+    result[offsetResult] = count > 0 ? accum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+
+  return result;
+}
+
+function shouldTransmitAudio(input) {
+  let sumSquares = 0;
+  let peak = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const sample = input[i];
+    const abs = Math.abs(sample);
+    sumSquares += sample * sample;
+    if (abs > peak) peak = abs;
+  }
+
+  const rms = Math.sqrt(sumSquares / input.length);
+  const audible = rms >= SILENCE_RMS_THRESHOLD || peak >= SILENCE_PEAK_THRESHOLD;
+
+  if (audible) {
+    activeFrameCountdown = SILENCE_HOLD_FRAMES;
+    return true;
+  }
+
+  if (activeFrameCountdown > 0) {
+    activeFrameCountdown--;
+    return true;
+  }
+
+  return false;
+}
+
 function floatTo16BitPCM(output, offset, input) {
   for (let i = 0; i < input.length; i++, offset += 2) {
     const s = Math.max(-1, Math.min(1, input[i]));
@@ -206,7 +269,8 @@ let dummyAudio = null;
 
 async function startMic() {
   try {
-    recordCtx = createAudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: "interactive" });
+    activeFrameCountdown = 0;
+    recordCtx = createAudioContext({ sampleRate: CAPTURE_SAMPLE_RATE, latencyHint: "interactive" });
 
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: { 
@@ -214,7 +278,7 @@ async function startMic() {
         noiseSuppression: false, 
         autoGainControl: false,
         channelCount: 1,
-        sampleRate: TARGET_SAMPLE_RATE,
+        sampleRate: CAPTURE_SAMPLE_RATE,
         sampleSize: 16,
       },
       video: false,
@@ -238,8 +302,11 @@ async function startMic() {
       if (ws.bufferedAmount > MAX_SEND_BUFFER_BYTES) return;
 
       const inputData = e.inputBuffer.getChannelData(0);
-      const sampleRate = Math.round(e.inputBuffer.sampleRate || recordCtx.sampleRate || TARGET_SAMPLE_RATE);
-      const buffer = encodePcmPacket(inputData, sampleRate);
+      if (!shouldTransmitAudio(inputData)) return;
+
+      const inputRate = Math.round(e.inputBuffer.sampleRate || recordCtx.sampleRate || CAPTURE_SAMPLE_RATE);
+      const streamData = downsampleBuffer(inputData, inputRate, STREAM_SAMPLE_RATE);
+      const buffer = encodePcmPacket(streamData, STREAM_SAMPLE_RATE);
 
       ws.send(buffer);
 
@@ -268,6 +335,7 @@ function stopMic() {
   if (micSource) { micSource.disconnect(); micSource = null; }
   if (recordCtx) { recordCtx.close(); recordCtx = null; }
   if (dummyAudio) { dummyAudio.pause(); dummyAudio.srcObject = null; dummyAudio = null; }
+  activeFrameCountdown = 0;
   if (localStream) {
     localStream.getTracks().forEach((t) => t.stop());
     localStream = null;
@@ -305,6 +373,15 @@ function send(payload) {
 }
 
 function initials(name) { return [...name.trim()].slice(0, 2).join("").toUpperCase() || "?"; }
+
+function parseHymnNumber(value) {
+  const match = String(value ?? "").match(/\d{1,3}/);
+  return match ? Number(match[0]) : 0;
+}
+
+function setHymnStatus(text) {
+  if (hymnStatus) hymnStatus.textContent = text;
+}
 
 // ── 볼륨 ─────────────────────────────────────────────────────────────────────
 function getOutputGain() {
@@ -392,6 +469,16 @@ async function join(name, roomNameValue) {
     } else if (msg.type === "room-state") {
       participants = new Map(msg.participants.map((p) => [p.id, p]));
       render();
+    } else if (msg.type === "hymn-loading") {
+      setHymnStatus(`찬송가 ${msg.hymn}장을 준비하고 있습니다.`);
+    } else if (msg.type === "hymn-started") {
+      setHymnStatus(`찬송가 ${msg.hymn}장 재생 중${msg.by ? ` (${msg.by})` : ""}`);
+    } else if (msg.type === "hymn-ended") {
+      setHymnStatus(`찬송가 ${msg.hymn}장 재생이 끝났습니다.`);
+    } else if (msg.type === "hymn-stop") {
+      setHymnStatus(msg.by ? `${msg.by}님이 찬송가를 정지했습니다.` : "찬송가 재생을 중지했습니다.");
+    } else if (msg.type === "hymn-error") {
+      setHymnStatus(msg.reason ?? "찬송가 요청을 처리할 수 없습니다.");
     } else if (msg.type === "speaking-denied" || msg.type === "speaking-forced-off") {
       wantingToSpeak = false;
       stopMic();
@@ -454,6 +541,22 @@ talkButton.addEventListener("click", async () => {
 
   send({ type: "speaking", on: next });
   setStatus(next ? "🎙️ 말하고 있습니다..." : "마이크 꺼짐");
+});
+
+hymnForm?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const hymnNumber = parseHymnNumber(hymnInput?.value);
+  if (!hymnNumber) {
+    setHymnStatus("찬송가 번호를 입력해 주세요.");
+    return;
+  }
+  send({ type: "hymn-play", hymn: hymnNumber });
+  setHymnStatus(`찬송가 ${hymnNumber}장을 요청했습니다.`);
+});
+
+hymnStopButton?.addEventListener("click", () => {
+  send({ type: "hymn-stop" });
+  setHymnStatus("찬송가 정지를 요청했습니다.");
 });
 
 leaveButton.addEventListener("click", leave);

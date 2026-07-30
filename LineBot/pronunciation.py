@@ -43,7 +43,7 @@ def japanese_to_korean_pronunciation(japanese_text):
         'ちゃ': '차', 'ちゅ': '추', 'ちょ': '초',
         'にゃ': '냐', 'にゅ': '뉴', 'にょ': '뇨',
         'ひゃ': '햐', 'ひゅ': '휴', 'ひょ': '효',
-        'びゃ': '뱌', 'びゅ': '뷰', 'びょ': ' হিন্দুদের',
+        'びゃ': '뱌', 'びゅ': '뷰', 'びょ': '뵤',
         'ぴゃ': '퍄', 'ぴゅ': '퓨', 'ぴょ': '표',
         'みゃ': '먀', 'みゅ': '뮤', 'みょ': '묘',
         'りゃ': '랴', 'りゅ': '류', 'りょ': '료',
@@ -75,6 +75,56 @@ def japanese_to_korean_pronunciation(japanese_text):
         except:
             return num_str
 
+    def build_kana_text_with_pauses(conv_result):
+        attach_to_previous = {
+            'は', 'が', 'を', 'に', 'へ', 'で', 'と', 'も', 'の', 'や',
+            'から', 'まで', 'より', 'です', 'ます', 'でした', 'ました',
+            'ません', 'ましょう', 'ください', 'ね', 'よ', 'か'
+        }
+        comma_marks = {'、', ',', '，'}
+        sentence_marks = {'。', '.', '！', '!', '？', '?'}
+        chunks = []
+        current = ''
+
+        def flush_current():
+            nonlocal current
+            if current:
+                chunks.append(current)
+                current = ''
+
+        for item in conv_result:
+            orig = item.get('orig', '')
+            kana = item.get('kana', '')
+            if not kana:
+                continue
+
+            if orig in comma_marks or kana in comma_marks:
+                flush_current()
+                if chunks and chunks[-1] not in {'/', '//', '\n'}:
+                    chunks.append('/')
+                continue
+
+            if orig in sentence_marks or kana in sentence_marks:
+                flush_current()
+                if chunks and chunks[-1] not in {'/', '//', '\n'}:
+                    chunks.append('//')
+                continue
+
+            if '\n' in orig or '\n' in kana:
+                flush_current()
+                chunks.append('\n')
+                continue
+
+            if current and orig not in attach_to_previous:
+                flush_current()
+                if chunks and chunks[-1] not in {'/', '//', '\n'}:
+                    chunks.append('/')
+
+            current += kana
+
+        flush_current()
+        return ''.join(chunks)
+
     japanese_text = re.sub(r'\d+', replace_number_with_words, japanese_text)
 
     # pykakasi를 사용하여 한자/히라가나를 모두 가타카나로 변환
@@ -82,7 +132,8 @@ def japanese_to_korean_pronunciation(japanese_text):
     conv_result = kks.convert(japanese_text)
     
     # 변환된 가타카나 문자열 생성 (한자 -> 카타카나)
-    kana_text: str = str("".join([item['kana'] for item in conv_result]))
+    # pykakasi의 단어 경계를 이용해 한글 발음에도 짧은 쉼(/)을 표시합니다.
+    kana_text: str = build_kana_text_with_pauses(conv_result)
 
     result: list[str] = []
     i = 0
@@ -191,5 +242,4 @@ def japanese_to_korean_pronunciation(japanese_text):
             result.append(str(char))
             i += 1
 
-    return "".join(result)
-
+    return "".join(result).strip("/")

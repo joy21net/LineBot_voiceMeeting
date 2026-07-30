@@ -1,0 +1,8 @@
+aiohttp
+websockets
+python-dotenv
+pandas
+Flask
+flask-socketio
+python-socketio
+python-engineio

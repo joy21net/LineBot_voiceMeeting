@@ -12,6 +12,7 @@ __pycache__/
 # Environment variables
 .env
 .env.local
+.ait_password_local
 
 # Executables
 *.exe
@@ -23,9 +24,14 @@ ngrok.exe
 # Databases
 *.sqlite3
 
+# Runtime logs
+logs/
+security/*-state.json
+
 # Certificates
 cert/
 cert2/
 *.tar
 *.pem
 *.key
+*.mp3

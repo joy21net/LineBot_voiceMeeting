@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 트레이딩 대시보드</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        html { font-size: 66.6667%; }
+        .stock-grid {
+            display: flex;
+            gap: 1rem;
+            overflow-x: auto;
+            overflow-y: hidden;
+            scroll-snap-type: x proximity;
+            padding-bottom: 0.8rem;
+        }
+        .stock-card {
+            flex: 0 0 max(18rem, calc((100% - 3rem) / 4));
+            min-width: 18rem;
+            scroll-snap-align: start;
+        }
+        .stock-card-message {
+            flex-basis: 100%;
+            min-width: min(100%, 32rem);
+        }
+        .stock-grid::-webkit-scrollbar {
+            height: 8px;
+        }
+        .stock-grid::-webkit-scrollbar-track {
+            background: rgb(31 41 55);
+            border-radius: 999px;
+        }
+        .stock-grid::-webkit-scrollbar-thumb {
+            background: rgb(75 85 99);
+            border-radius: 999px;
+        }
+        .stock-card.active {
+            border-color: rgb(59 130 246);
+            box-shadow: 0 0 0 1px rgb(59 130 246);
+        }
+        #stock-chart {
+            width: 100%;
+            height: 460px;
+            display: block;
+        }
+        @media (max-width: 900px) {
+            .stock-card {
+                flex-basis: min(82vw, 28rem);
+            }
+            #stock-chart { height: 380px; }
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white">
+    <div class="flex h-screen">
+        <!-- 좌측 메뉴 -->
+        <aside class="w-64 bg-gray-800 border-r border-gray-700 p-4">
+            <h1 class="text-2xl font-bold mb-8">AI Trading Bot</h1>
+            <nav class="space-y-4">
+                <button onclick="showSection('find-stocks')" class="w-full text-left px-4 py-2 rounded hover:bg-gray-700 transition">
+                    🔍 추천종목
+                </button>
+                <button onclick="showSection('watched-stocks')" class="w-full text-left px-4 py-2 rounded hover:bg-gray-700 transition">
+                    👁️ 감시종목
+                </button>
+                <button onclick="showSection('held-stocks')" class="w-full text-left px-4 py-2 rounded hover:bg-gray-700 transition">
+                    📊 보유종목
+                </button>
+                <button onclick="showSection('account')" class="w-full text-left px-4 py-2 rounded hover:bg-gray-700 transition">
+                    💰 잔고현황
+                </button>
+                <button onclick="showSection('settings')" class="w-full text-left px-4 py-2 rounded hover:bg-gray-700 transition">
+                    ⚙️ 설정
+                </button>
+            </nav>
+            <div class="mt-5 pt-5 border-t border-gray-700">
+                <label class="block text-xs text-gray-400 mb-2" for="sidebar-stock-query">종목찾기</label>
+                <input id="sidebar-stock-query" type="text" autocomplete="off" placeholder="종목 이름 입력" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm">
+                <div id="stock-suggestions" class="mt-2 space-y-1"></div>
+                <div class="mt-4">
+                    <p class="text-xs text-gray-500 mb-2">최근 검색</p>
+                    <div id="recent-searches" class="flex flex-wrap gap-1"></div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 메인 콘텐츠 -->
+        <main class="flex-1 overflow-auto">
+            <!-- 종목찾기 섹션 -->
+            <section id="find-stocks" class="section p-8">
+                <div class="flex items-center justify-between gap-4 mb-5">
+                    <h2 class="text-2xl font-bold">추천종목 리스트</h2>
+                    <div class="flex items-center gap-3 flex-wrap justify-end">
+                        <fieldset class="flex items-center gap-2 text-sm text-gray-300">
+                            <div id="technical-mode-group" class="flex items-center gap-2">
+                                <span class="text-xs text-gray-500">차트분석 :</span>
+                                <label class="inline-flex items-center gap-1">
+                                    <input type="checkbox" name="analysis-modes" data-mode-group="technical" value="ichimoku" checked>
+                                    일목
+                                </label>
+                                <label class="inline-flex items-center gap-1">
+                                    <input type="checkbox" name="analysis-modes" data-mode-group="technical" value="wave" checked>
+                                    파동
+                                </label>
+                            </div>
+                            <span id="mode-divider" class="h-5 w-px bg-gray-600" aria-hidden="true"></span>
+                            <div id="pattern-mode-group" class="flex items-center gap-2">
+                                <span class="text-xs text-gray-500">패턴분석 :</span>
+                                <label class="inline-flex items-center gap-1">
+                                    <input type="checkbox" name="analysis-modes" data-mode-group="pattern" value="long_surge">
+                                    장대급등
+                                </label>
+                                <label class="inline-flex items-center gap-1">
+                                    <input type="checkbox" name="analysis-modes" data-mode-group="pattern" value="supply_absorption">
+                                    장대매물소화
+                                </label>
+                                <label class="inline-flex items-center gap-1">
+                                    <input type="checkbox" name="analysis-modes" data-mode-group="pattern" value="oversold_pullback">
+                                    과매도
+                                </label>
+                            </div>
+                        </fieldset>
+                        <label class="text-gray-400 text-sm" for="scan-limit">리스트 갯수</label>
+                        <input id="scan-limit" type="number" min="1" max="50" value="10" class="w-24 bg-gray-800 border border-gray-700 rounded px-3 py-2 text-sm">
+                        <button onclick="findStocks()" class="bg-blue-600 hover:bg-blue-700 rounded px-3 py-2 transition">
+                            추천종목 찾기
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 종목 리스트 -->
+                <div id="stock-list" class="stock-grid">
+                    <!-- 동적으로 생성될 종목 리스트 -->
+                </div>
+                <div id="chart-panel" class="mt-6 bg-gray-800 border border-gray-700 rounded p-4 hidden">
+                    <div class="flex justify-between items-center mb-3">
+                        <div>
+                            <h3 id="chart-title" class="text-xl font-bold">차트</h3>
+                            <p id="chart-status" class="text-gray-400 text-sm">종목을 선택하면 일봉, 일목균형표, 거래량을 표시합니다.</p>
+                        </div>
+                    </div>
+                    <div id="chart-timeframes" class="flex flex-wrap gap-2 mb-3">
+                        <button type="button" data-timeframe="5" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">5분</button>
+                        <button type="button" data-timeframe="10" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">10분</button>
+                        <button type="button" data-timeframe="30" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">30분</button>
+                        <button type="button" data-timeframe="60" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">60분</button>
+                        <span class="h-6 w-px bg-gray-600" aria-hidden="true"></span>
+                        <button type="button" data-timeframe="D" class="chart-timeframe-btn bg-blue-600 rounded px-2 py-1 text-xs transition">일봉</button>
+                        <button type="button" data-timeframe="W" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">주봉</button>
+                        <button type="button" data-timeframe="M" class="chart-timeframe-btn bg-gray-700 hover:bg-gray-600 rounded px-2 py-1 text-xs transition">월봉</button>
+                    </div>
+                    <canvas id="stock-chart"></canvas>
+                </div>
+            </section>
+
+            <!-- 감시종목 섹션 -->
+            <section id="watched-stocks" class="section hidden p-8">
+                <h2 class="text-3xl font-bold mb-6">감시종목</h2>
+                <div id="watched-list" class="space-y-4">
+                    <!-- 동적으로 생성될 감시 종목 -->
+                </div>
+            </section>
+
+            <!-- 보유종목 섹션 -->
+            <section id="held-stocks" class="section hidden p-8">
+                <h2 class="text-3xl font-bold mb-6">보유종목</h2>
+                <div id="held-list" class="space-y-4">
+                    <!-- 동적으로 생성될 보유 종목 -->
+                </div>
+            </section>
+
+            <!-- 잔고현황 섹션 -->
+            <section id="account" class="section hidden p-8">
+                <h2 class="text-3xl font-bold mb-6">잔고현황</h2>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    <div class="bg-gray-800 p-4 rounded">
+                        <p class="text-gray-400">총 자산</p>
+                        <p class="text-2xl font-bold" id="total-balance">0원</p>
+                    </div>
+                    <div class="bg-gray-800 p-4 rounded">
+                        <p class="text-gray-400">평가손익</p>
+                        <p class="text-2xl font-bold text-green-400" id="profit-loss">+0원</p>
+                    </div>
+                    <div class="bg-gray-800 p-4 rounded">
+                        <p class="text-gray-400">수익률</p>
+                        <p class="text-2xl font-bold text-green-400" id="profit-rate">+0%</p>
+                    </div>
+                </div>
+
+                <!-- 거래 내역 -->
+                <h3 class="text-xl font-bold mb-4">거래 내역</h3>
+                <div class="bg-gray-800 rounded overflow-hidden">
+                    <table class="w-full">
+                        <thead class="bg-gray-700">
+                            <tr>
+                                <th class="px-4 py-2 text-left">시간</th>
+                                <th class="px-4 py-2 text-left">종목</th>
+                                <th class="px-4 py-2 text-left">구분</th>
+                                <th class="px-4 py-2 text-right">수량</th>
+                                <th class="px-4 py-2 text-right">가격</th>
+                                <th class="px-4 py-2 text-right">총액</th>
+                            </tr>
+                        </thead>
+                        <tbody id="trade-history-table">
+                            <!-- 거래 내역이 여기에 표시됨 -->
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- 설정 섹션 -->
+            <section id="settings" class="section hidden p-8">
+                <div class="flex items-center justify-between gap-4 mb-6">
+                    <div>
+                        <h2 class="text-3xl font-bold">설정</h2>
+                        <p class="text-gray-400 mt-2">전략 조건이 아니라 주문 운영 안전장치를 조정합니다.</p>
+                    </div>
+                    <button onclick="saveSettings()" class="bg-blue-600 hover:bg-blue-700 rounded px-4 py-2 transition">
+                        설정 저장
+                    </button>
+                </div>
+
+                <div id="settings-status" class="mb-4 border border-gray-700 bg-gray-800 rounded p-4 text-sm text-gray-200">
+                    설정을 불러오는 중...
+                </div>
+
+                <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                    <div class="bg-gray-800 border border-gray-700 rounded p-4">
+                        <h3 class="text-lg font-bold mb-2">주문 실행 모드</h3>
+                        <p class="text-sm text-gray-400 mb-3">실거래, 모의주문, 검증모드를 선택합니다. 실거래는 .env의 ENABLE_LIVE_TRADING=true가 켜져 있어야 가능합니다.</p>
+                        <select id="setting-execution-mode" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                            <option value="observe_only">검증모드: 판단/로그만 기록</option>
+                            <option value="dry_run">모의주문: 계좌조회/수량계산만 수행</option>
+                            <option value="live">실거래: 실제 주문 API 호출</option>
+                        </select>
+                        <label class="mt-4 inline-flex items-center gap-2 text-sm">
+                            <input id="setting-trading-paused" type="checkbox">
+                            자동매매 일시정지
+                        </label>
+                    </div>
+
+                    <div class="bg-gray-800 border border-gray-700 rounded p-4">
+                        <h3 class="text-lg font-bold mb-2">재주문 제한</h3>
+                        <p class="text-sm text-gray-400 mb-3">중복 tick, 주문 응답 지연, 부분체결 불확실성 때문에 같은 감시 종목에 주문이 반복되는 것을 막습니다.</p>
+                        <label class="inline-flex items-center gap-2 text-sm mb-3">
+                            <input id="setting-cooldown-enabled" type="checkbox">
+                            1분 내 재주문 제한 사용
+                        </label>
+                        <label class="block text-xs text-gray-400 mb-1" for="setting-cooldown-seconds">재주문 제한 시간(초)</label>
+                        <input id="setting-cooldown-seconds" type="number" min="5" max="600" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                    </div>
+
+                    <div class="bg-gray-800 border border-gray-700 rounded p-4">
+                        <h3 class="text-lg font-bold mb-2">가격 급변 보류</h3>
+                        <p class="text-sm text-gray-400 mb-3">신호가 발생한 가격과 실제 주문 기준가가 멀어지면 추격매수/불리한 매도를 막습니다. 긴급 수급 매도는 이 제한을 우회합니다.</p>
+                        <label class="inline-flex items-center gap-2 text-sm mb-3">
+                            <input id="setting-price-guard-enabled" type="checkbox">
+                            가격 이탈 주문 보류 사용
+                        </label>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1" for="setting-buy-drift">매수 허용 이탈(%)</label>
+                                <input id="setting-buy-drift" type="number" min="0.1" max="10" step="0.1" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1" for="setting-sell-drift">매도 허용 이탈(%)</label>
+                                <input id="setting-sell-drift" type="number" min="0.1" max="10" step="0.1" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-800 border border-gray-700 rounded p-4">
+                        <h3 class="text-lg font-bold mb-2">자동 킬스위치</h3>
+                        <p class="text-sm text-gray-400 mb-3">계좌 손실률이나 연속 주문 실패가 기준을 넘으면 자동으로 주문을 멈춥니다.</p>
+                        <label class="inline-flex items-center gap-2 text-sm mb-3">
+                            <input id="setting-loss-kill-enabled" type="checkbox">
+                            계좌 손실률 자동정지
+                        </label>
+                        <label class="block text-xs text-gray-400 mb-1" for="setting-loss-stop">계좌 손실률 기준(%)</label>
+                        <input id="setting-loss-stop" type="number" min="0.1" max="50" step="0.1" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 mb-3">
+                        <label class="inline-flex items-center gap-2 text-sm mb-3">
+                            <input id="setting-failure-kill-enabled" type="checkbox">
+                            연속 주문 실패 자동정지
+                        </label>
+                        <label class="block text-xs text-gray-400 mb-1" for="setting-max-failures">연속 실패 허용 횟수</label>
+                        <input id="setting-max-failures" type="number" min="1" max="20" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                        <button onclick="resetAutoPause()" class="mt-3 bg-gray-700 hover:bg-gray-600 rounded px-3 py-2 text-sm transition">
+                            자동정지 해제
+                        </button>
+                    </div>
+
+                    <div class="bg-gray-800 border border-gray-700 rounded p-4 xl:col-span-2">
+                        <h3 class="text-lg font-bold mb-2">공시/뉴스 이벤트 차단</h3>
+                        <p class="text-sm text-gray-400 mb-3">장중 악재 공시, 거래정지 우려, 실적발표 등 사람이 확인한 이벤트 종목은 신규 매수를 차단합니다. 매도는 차단하지 않습니다.</p>
+                        <label class="inline-flex items-center gap-2 text-sm mb-3">
+                            <input id="setting-event-guard-enabled" type="checkbox">
+                            이벤트 차단 사용
+                        </label>
+                        <label class="block text-xs text-gray-400 mb-1" for="setting-blocked-codes">차단 종목코드</label>
+                        <input id="setting-blocked-codes" type="text" placeholder="예: 005930, 000660" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- 실시간 알림 -->
+        <div id="notification" class="fixed bottom-4 right-4 bg-green-600 text-white px-6 py-4 rounded hidden">
+            <!-- 알림 메시지 -->
+        </div>
+    </div>
+
+    <script id="ait-trading-script" data-base-path="{{ app_base_path }}" src="{{ app_base_path }}/static/js/trading.js"></script>
+</body>
+</html>
