@@ -379,14 +379,81 @@ def generate_picture_card_jp(japanese_word):
     combined.save(filepath, 'PNG', quality=95)
     return filename
 
+# ---------------------------------------------------------------------------
+# 번역 엔진 설정 (품질 비교 후 즉시 원복 가능)
+#   .env의 TRANSLATE_ENGINE=kimi   -> Moonshot(Kimi) API 우선, 실패 시 OpenAI 자동 폴 백
+#   .env의 TRANSLATE_ENGINE=openai -> 기존 OpenAI API(gpt-5.1-chat-latest)만 사용
+#   ※ Kimi 사용 시 .env에 MOONSHOT_API_KEY 필요 (https://platform.kimi.ai 에서 발급)
+# ---------------------------------------------------------------------------
+TRANSLATE_ENGINE = os.getenv('TRANSLATE_ENGINE', 'kimi').strip().lower()
+KIMI_MODEL = os.getenv('KIMI_MODEL', 'kimi-k2.6').strip()  # Moonshot 모델명
+_GPT_MODEL = 'gpt-5.1-chat-latest'
+_kimi_client = None
+
+
+def translate_with_openai(instructions, text):
+    """기존 OpenAI API 번역 (원복 경로)."""
+    response = client.chat.completions.create(
+        model=_GPT_MODEL,
+        messages=[
+            {'role': 'system', 'content': instructions.strip()},
+            {'role': 'user', 'content': text},
+        ],
+    )
+    return response.choices[0].message.content.strip()
+
+
+def _get_kimi_client():
+    """Moonshot(Kimi) API 클라이언트 (OpenAI SDK 호환). 지연 초기화."""
+    global _kimi_client
+    if _kimi_client is None:
+        api_key = os.getenv('MOONSHOT_API_KEY', '').strip()
+        if not api_key:
+            raise RuntimeError('MOONSHOT_API_KEY is not set in .env')
+        _kimi_client = OpenAI(api_key=api_key, base_url='https://api.moonshot.ai/v1')
+    return _kimi_client
+
+
+def translate_with_kimi(instructions, text):
+    """Moonshot(Kimi) API를 호출해 번역한다. 실패 시 예외 발생.
+
+    번역은 단순 작업이라 추론(thinking)을 꺼서 속도와 비용을 절약한다.
+    (thinking 켜면 단순 번역에도 20~40초 + 추론 토큰 과금 발생)
+    """
+    kwargs = {}
+    if KIMI_MODEL.startswith('kimi-k2'):
+        kwargs['extra_body'] = {'thinking': {'type': 'disabled'}}
+    elif KIMI_MODEL.startswith('kimi-k3'):
+        kwargs['extra_body'] = {'reasoning_effort': 'low'}
+    response = _get_kimi_client().chat.completions.create(
+        model=KIMI_MODEL,
+        messages=[
+            {'role': 'system', 'content': instructions.strip()},
+            {'role': 'user', 'content': text},
+        ],
+        **kwargs,
+    )
+    return response.choices[0].message.content.strip()
+
+
+def translate_by_engine(instructions, text):
+    """번역 엔진 라우터: TRANSLATE_ENGINE=kimi면 Kimi API 우선, 실패 시 OpenAI로 자동 폴 백."""
+    if TRANSLATE_ENGINE == 'kimi':
+        try:
+            return translate_with_kimi(instructions, text)
+        except Exception as exc:
+            logging.warning('Kimi translation failed, falling back to OpenAI: %s', exc)
+    return translate_with_openai(instructions, text)
+
+
+
 @lru_cache(maxsize=1000)
 def get_translation_from_api(text, source_lang, target_lang):
     if source_lang == '한국어':
         instructions = '\nYou are a professional translator.\nTask: Translate Korean to Japanese.\n\nRules:\n1. Output ONLY the natural Japanese translation of the input, preserving the EXACT same line breaks, blank lines, and indentation/spacing structure as the original input.\n2. CRITICAL: Do NOT output any explanations, English text, phonetic pronunciations, or extra lines. Just the translated Japanese text.\n3. CRITICAL: The translated Japanese text MUST NOT contain any Korean characters (Hangul). Ensure a complete translation to Japanese.\n\nExample Structure:\nInput: 그래\n잘 했어\nOutput: よかった\nよくやったね\n'
         
         for attempt in range(3):
-            response = client.chat.completions.create(model='gpt-5.1-chat-latest', messages=[{'role': 'system', 'content': instructions.strip()}, {'role': 'user', 'content': text}])
-            translated_japanese = response.choices[0].message.content.strip()
+            translated_japanese = translate_by_engine(instructions, text)
             
             if not re.search(r'[\uac00-\ud7a3]', translated_japanese):
                 break
@@ -401,8 +468,7 @@ def get_translation_from_api(text, source_lang, target_lang):
         instructions = '\nYou are a professional translator.\nTask: Translate Japanese to Korean.\n\nRules:\n1. Output ONLY the natural Korean translation of the input, preserving the EXACT same line breaks, blank lines, and indentation/spacing structure as the original input.\n2. CRITICAL: Do NOT output any explanations, English text, phonetic pronunciations, or extra lines. Just the translated Korean text.\n3. CRITICAL: The translated Korean text MUST NOT contain any Japanese characters (Hiragana, Katakana, or Kanji). Ensure a complete translation to Korean.\n'
         
         for attempt in range(3):
-            response = client.chat.completions.create(model='gpt-5.1-chat-latest', messages=[{'role': 'system', 'content': instructions.strip()}, {'role': 'user', 'content': text}])
-            translated_korean = response.choices[0].message.content.strip()
+            translated_korean = translate_by_engine(instructions, text)
             
             if not re.search(r'[\u3040-\u30ff\u4e00-\u9faf]', translated_korean):
                 break
@@ -439,14 +505,7 @@ Line 1+: Korean translation
 Keep it concise and friendly.
 """
 
-    response = client.chat.completions.create(
-        model="gpt-5.1-chat-latest",
-        messages=[
-            {"role": "system", "content": system_prompt.strip()},
-            {"role": "user", "content": text}
-        ]
-    )
-    return response.choices[0].message.content.strip()
+    return translate_by_engine(system_prompt, text)
 
 
 def normalize_text(text):
